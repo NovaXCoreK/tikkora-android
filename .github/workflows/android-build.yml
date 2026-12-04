@@ -1,27 +1,67 @@
 name: Build signed Tikkora APK
+
 on:
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   release:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+
+      - name: Extract Android Project
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(tikkora-android-github-*.zip)
+
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "Upload exactly one Tikkora Android project ZIP."
+            exit 1
+          fi
+
+          stage=$(mktemp -d "$RUNNER_TEMP/tikkora.XXXXXX")
+          unzip -q "${zips[0]}" -d "$stage"
+
+          settings=$(find "$stage" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
+
+          if [ -z "$settings" ]; then
+            echo "Gradle settings file missing from ZIP."
+            exit 1
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/android-source"
+          cp -a "$(dirname "$settings")/." "$GITHUB_WORKSPACE/android-source/"
+
+          test -f android-source/app/build.gradle
+          test -f android-source/tools/package_release.py
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4.0.3
+
       - name: Android SDK
         run: |
           command -v sdkmanager
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
       - name: Build signed APK
+        working-directory: android-source
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -29,20 +69,31 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "$KEYSTORE_B64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD"
+
+          test -n "$KEYSTORE_B64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_ALIAS"
+          test -n "$KEY_PASSWORD"
+
           umask 077
           export KEYSTORE_PATH="$RUNNER_TEMP/tikkora-release.jks"
+
           trap 'rm -f "$KEYSTORE_PATH"' EXIT
+
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+
           gradle --no-daemon :app:assembleRelease :app:lintRelease
+
       - name: Verify APK and generate VPS package
+        working-directory: android-source
         run: |
           set -euo pipefail
           export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           python3 tools/package_release.py app/build/outputs/apk/release/app-release.apk release
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
         with:
           name: tikkora-vps-release
-          path: release/
+          path: android-source/release/
           if-no-files-found: error
-          
